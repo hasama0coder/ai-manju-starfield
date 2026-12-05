@@ -1,446 +1,517 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-const params = new URLSearchParams(location.search);
-const RECORD = params.has('record');
-const VERTICAL = params.get('ratio') === '9:16' || RECORD;
-if (RECORD) document.body.classList.add('recording');
+// ---------- config ----------
+const ARMS = [
+  { k: '逆袭', c: '#ffb35c' },
+  { k: '甜宠', c: '#ff86b4' },
+  { k: '重生穿越', c: '#7cc4ff' },
+  { k: '年代种田', c: '#93e2a6' },
+  { k: '玄幻系统', c: '#b994ff' },
+  { k: '其他题材', c: '#cfc6b6' },
+];
+const PERIODS = [58, 17, 7];
+const R_MAX = 260, R0 = 14, PITCH_K = 0.27;          // log spiral r = R0 * e^(k*θ)
+const ARM_OFF = i => i * Math.PI * 2 / 5;
+const armTheta = (i, r) => ARM_OFF(i) + Math.log(r / R0) / PITCH_K;
+const HALO_PLAYS = 2e9;
 
-const COLORS = {
-  '逆袭': new THREE.Color('#ffd28a'),
-  '甜宠': new THREE.Color('#ff8fb8'),
-  '重生穿越': new THREE.Color('#7ad7ff'),
-  '年代种田': new THREE.Color('#9dffb0'),
-  '玄幻系统': new THREE.Color('#c9a0ff'),
-  '豪门职场': new THREE.Color('#ffb38a'),
-  '市井生活': new THREE.Color('#ffe6a8'),
-  '古风权谋': new THREE.Color('#ffd86b'),
-  '末世': new THREE.Color('#ff6b6b'),
-  '女频': new THREE.Color('#ff9ec8'),
-  '男频': new THREE.Color('#8ecbff'),
-  '都市日常': new THREE.Color('#b8c4ff'),
-  '其他': new THREE.Color('#d0d6e8'),
-};
-const FALLBACK = new THREE.Color('#cfd5e6');
-function colorFor(tag) {
-  return (COLORS[tag] || FALLBACK).clone();
-}
+const isMobile = matchMedia('(max-width:760px)').matches || matchMedia('(pointer:coarse)').matches;
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const Q = isMobile ? { gas: 26000, dust: 6000, bg: 2500, pr: 1.6 } : { gas: 72000, dust: 15000, bg: 5000, pr: 2 };
 
-const canvas = document.getElementById('c');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-renderer.setClearColor(0x000000, 0);
+// seeded rng so the galaxy is the same on every visit
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const rnd = mulberry32(20261205);
+const gauss = () => { let u = 0, v = 0; while (!u) u = rnd(); while (!v) v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+const fmtPlays = p => p >= 1e8 ? (p / 1e8).toFixed(p >= 1e9 ? 0 : 1).replace(/\.0$/, '') + '亿' : Math.round(p / 1e4) + '万';
 
+// ---------- renderer ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+let pixelRatio = Math.min(devicePixelRatio || 1, Q.pr);
+renderer.setPixelRatio(pixelRatio);
+renderer.setClearColor(0x03040a, 1);
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 5000);
-camera.position.set(0, 40, 280);
-
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.3, 8000);
 const controls = new OrbitControls(camera, canvas);
-controls.enableDamping = true;
-controls.dampingFactor = 0.05;
-controls.minDistance = 40;
-controls.maxDistance = 680;
-controls.autoRotate = false;
-controls.autoRotateSpeed = 0.35;
+controls.enableDamping = true; controls.dampingFactor = 0.07;
+controls.minDistance = 4; controls.maxDistance = 1500;
+controls.rotateSpeed = 0.55; controls.zoomSpeed = 0.9; controls.enablePan = !isMobile;
+controls.maxPolarAngle = Math.PI * 0.92;
+const galaxy = new THREE.Group(); scene.add(galaxy);
 
-let width = 0, height = 0;
-function resize() {
-  width = window.innerWidth;
-  height = window.innerHeight;
-  if (VERTICAL && RECORD) {
-    // keep full window; recorder will set window size
-  }
-  camera.aspect = width / height;
-  camera.updateProjectionMatrix();
-  renderer.setSize(width, height, false);
-}
-window.addEventListener('resize', resize);
-resize();
+const uniforms = {
+  uTime: { value: 0 }, uPR: { value: pixelRatio }, uScale: { value: 1 },
+  uMask: { value: new Array(6).fill(1) }, uSel: { value: -1 }, uHover: { value: -1 },
+};
 
-// nebula backplate
-const nebulaGeo = new THREE.SphereGeometry(1200, 32, 32);
-const nebulaMat = new THREE.ShaderMaterial({
-  side: THREE.BackSide,
-  uniforms: {
-    uTime: { value: 0 },
-  },
-  vertexShader: `
-    varying vec3 vPos;
-    void main(){
-      vPos = position;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0);
+// ---------- data ----------
+const res = await fetch('./works.json');
+const DATA = await res.json();
+const W = DATA.works;
+const N = W.length;
+document.getElementById('hook').textContent = DATA.hook || `我把抖音上${N}部AI漫剧做进了一个星空`;
+document.getElementById('loading').textContent = `正在点亮 ${N} 颗星`;
+W.forEach((w, i) => { w.i = i; w.arm = Math.max(0, ARMS.findIndex(a => a.k === w.g)); if (ARMS.findIndex(a => a.k === w.g) < 0) w.arm = 5; });
+const byPlays = [...W].sort((a, b) => b.p - a.p); byPlays.forEach((w, r) => w.rank = r + 1);
+const lmin = Math.log10(byPlays[N - 1].p), lmax = Math.log10(byPlays[0].p);
+const armCount = ARMS.map((_, i) => W.filter(w => w.arm === i).length);
+const byAuthor = new Map(); W.forEach(w => { if (!byAuthor.has(w.a)) byAuthor.set(w.a, []); byAuthor.get(w.a).push(w); });
+byAuthor.forEach(l => l.sort((a, b) => b.p - a.p));
+
+// ---------- layout: works ----------
+const local = new Float32Array(N * 3);
+for (let ai = 0; ai < 6; ai++) {
+  const list = byPlays.filter(w => w.arm === ai); const n = list.length;
+  list.forEach((w, k) => {
+    const pct = n > 1 ? k / (n - 1) : 0;
+    let x, y, z;
+    if (ai < 5) {
+      const r = 34 + (R_MAX - 46) * Math.pow(pct, 0.82) + gauss() * 3;
+      const th = armTheta(ai, Math.max(r, 16)) + gauss() * (0.07 + 0.11 * pct);
+      const rr = r + gauss() * (2 + 6 * pct);
+      x = Math.cos(th) * rr; z = Math.sin(th) * rr;
+      y = gauss() * (1.2 + 7 * Math.exp(-rr / 45));
+    } else {
+      const r = 34 + (R_MAX - 20) * Math.pow(pct, 0.75) + gauss() * 6;
+      const th = rnd() * Math.PI * 2;
+      x = Math.cos(th) * r; z = Math.sin(th) * r; y = gauss() * (2.5 + 9 * Math.exp(-r / 60));
     }
-  `,
-  fragmentShader: `
-    varying vec3 vPos;
-    uniform float uTime;
-    float hash(vec3 p){ return fract(sin(dot(p, vec3(127.1,311.7,74.7))) * 43758.5453); }
-    void main(){
-      vec3 n = normalize(vPos);
-      float h = hash(floor(n*4.0));
-      float mist = smoothstep(0.2, 1.0, n.y*0.5+0.5);
-      vec3 col = mix(vec3(0.01,0.015,0.04), vec3(0.12,0.05,0.16), mist*0.55);
-      col += vec3(0.18,0.08,0.02) * pow(max(0.0, n.y), 2.0) * 0.25;
-      col += vec3(0.05,0.08,0.18) * h * 0.15;
-      float stars = step(0.997, hash(n*400.0));
-      col += stars * 0.7;
-      gl_FragColor = vec4(col, 1.0);
-    }
-  `,
-});
-scene.add(new THREE.Mesh(nebulaGeo, nebulaMat));
-
-const raycaster = new THREE.Raycaster();
-raycaster.params.Points.threshold = 2.8;
-const mouse = new THREE.Vector2(-10, -10);
-const tip = document.getElementById('tip');
-const panel = document.getElementById('panel');
-
-let works = [];
-let points = null;
-let positions, sizes, colors, picks;
-let hovered = -1;
-let selected = -1;
-let tour = false;
-let tourT = 0;
-let clock = new THREE.Clock();
-let recordPhase = 0;
-let recordStart = 0;
-
-function logSize(play) {
-  const p = Math.max(play || 1, 1);
-  const t = Math.log10(p);
-  // ~6.5 (百万) to ~9.6 (几十亿)
-  return THREE.MathUtils.clamp((t - 6.2) / 3.2, 0.15, 1.0);
-}
-
-const FOCUS_TAGS = ['逆袭','甜宠','重生穿越','年代种田','玄幻系统'];
-function layoutGalaxy(list) {
-  // spiral disc; five main genres are pulled into their own colour clusters
-  const n = list.length;
-  const pos = new Float32Array(n * 3);
-  const centers = {};
-  FOCUS_TAGS.forEach((t, i) => { const a = i / FOCUS_TAGS.length * Math.PI * 2 + 0.35; centers[t] = [Math.cos(a) * 125, (i % 2 ? 1 : -1) * 14, Math.sin(a) * 125]; });
-  const rng = (i, k) => { const x = Math.sin(i * 127.1 + k * 311.7) * 43758.5453; return x - Math.floor(x); };
-  for (let i = 0; i < n; i++) {
-    const r1 = rng(i, 1), r2 = rng(i, 2), r3 = rng(i, 3), r4 = rng(i, 4);
-    const arm = Math.floor(r1 * 4);
-    const radius = 30 + Math.pow(r2, 0.65) * 210;
-    const angle = arm * (Math.PI / 2) + radius * 0.018 + r3 * 0.9;
-    const spread = (r4 - 0.5) * (12 + radius * 0.08);
-    const y = (rng(i, 5) - 0.5) * (18 + (1 - radius / 250) * 50);
-    let x = Math.cos(angle) * radius + spread, z = Math.sin(angle) * radius + (rng(i, 6) - 0.5) * spread * 1.2, yy = y;
-    const c = centers[list[i].g];
-    if (c) { x = c[0] + x * 0.30; z = c[2] + z * 0.30; yy = c[1] + y * 0.55; } else { x *= 0.82; z *= 0.82; }
-    pos[i*3] = x; pos[i*3+1] = yy; pos[i*3+2] = z;
-  }
-  return pos;
-}
-
-function buildPoints(data) {
-  works = data.works.slice().sort((a,b) => (b.p||0)-(a.p||0));
-  const n = works.length;
-  positions = layoutGalaxy(works);
-  sizes = new Float32Array(n);
-  colors = new Float32Array(n * 3);
-  picks = new Float32Array(n * 3); // unique pick colors
-
-  for (let i = 0; i < n; i++) {
-    const w = works[i];
-    sizes[i] = logSize(w.p);
-    const c = colorFor(w.g);
-    // brighten top plays
-    const boost = 0.65 + sizes[i] * 0.55;
-    colors[i*3] = Math.min(1, c.r * boost);
-    colors[i*3+1] = Math.min(1, c.g * boost);
-    colors[i*3+2] = Math.min(1, c.b * boost);
-    // pick id
-    const id = i + 1;
-    picks[i*3] = ((id & 255)) / 255;
-    picks[i*3+1] = (((id >> 8) & 255)) / 255;
-    picks[i*3+2] = (((id >> 16) & 255)) / 255;
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
-  geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
-
-  const mat = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    uniforms: {
-      uScale: { value: window.innerHeight },
-      uTime: { value: 0 },
-      uHover: { value: -1 },
-      uSelected: { value: -1 },
-    },
-    vertexShader: `
-      attribute float aSize;
-      attribute vec3 aColor;
-      varying vec3 vColor;
-      varying float vAlpha;
-      uniform float uScale;
-      uniform float uTime;
-      uniform float uHover;
-      uniform float uSelected;
-      void main(){
-        vColor = aColor;
-        float twinkle = 0.85 + 0.15 * sin(uTime * 1.7 + position.x * 0.05 + position.z * 0.04);
-        float m = aSize;
-        if (float(gl_VertexID) == uHover || float(gl_VertexID) == uSelected) {
-          m *= 1.85;
-          twinkle = 1.0;
-        }
-        vec4 mv = modelViewMatrix * vec4(position, 1.0);
-        gl_Position = projectionMatrix * mv;
-        gl_PointSize = (m * 18.0 + 2.0) * (uScale / -mv.z) * twinkle;
-        vAlpha = 0.35 + aSize * 0.65;
-      }
-    `,
-    fragmentShader: `
-      varying vec3 vColor;
-      varying float vAlpha;
-      void main(){
-        vec2 uv = gl_PointCoord - 0.5;
-        float d = length(uv);
-        float core = smoothstep(0.22, 0.0, d);
-        float glow = smoothstep(0.5, 0.0, d);
-        float a = (core * 1.0 + glow * 0.55) * vAlpha;
-        if (a < 0.02) discard;
-        vec3 col = vColor * (0.55 + core * 1.2);
-        gl_FragColor = vec4(col, a);
-      }
-    `,
+    local.set([x, y, z], w.i * 3);
+    w.l = (Math.log10(w.p) - lmin) / (lmax - lmin);
   });
-
-  points = new THREE.Points(geo, mat);
-  scene.add(points);
-
-  // dust field
-  const dustN = 1800;
-  const dustPos = new Float32Array(dustN * 3);
-  for (let i = 0; i < dustN; i++) {
-    const r = 40 + Math.random() * 320;
-    const th = Math.random() * Math.PI * 2;
-    const y = (Math.random() - 0.5) * 120;
-    dustPos[i*3] = Math.cos(th) * r;
-    dustPos[i*3+1] = y;
-    dustPos[i*3+2] = Math.sin(th) * r;
-  }
-  const dust = new THREE.Points(
-    new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(dustPos, 3)),
-    new THREE.PointsMaterial({ color: 0x8899cc, size: 0.7, transparent: true, opacity: 0.35, depthWrite: false })
-  );
-  scene.add(dust);
-
-  document.getElementById('hook').textContent = data.hook || `我把抖音上${data.n}部AI漫剧做进了一个星空`;
-  document.getElementById('hud').textContent = `${data.n} 部作品 · 数据来自潮汐情报抖音漫剧榜 · 拖动旋转 / 滚轮缩放`;
-
-  // legend top categories
-  const counts = {};
-  for (const w of works) counts[w.g] = (counts[w.g] || 0) + 1;
-  const top = Object.entries(counts).sort((a,b)=>b[1]-a[1]).slice(0, 8);
-  const legend = document.getElementById('legend');
-  legend.innerHTML = top.map(([g,c]) => {
-    const col = colorFor(g);
-    const hex = '#' + col.getHexString();
-    return `<div class="row"><i style="background:${hex};color:${hex}"></i>${g} · ${c}</div>`;
-  }).join('');
-
-  document.getElementById('loader').classList.add('hide');
 }
 
-function showTip(i, x, y) {
+// ---------- shared shader bits ----------
+const armColors = ARMS.map(a => new THREE.Color(a.c));
+const maskGLSL = `uniform float uMask[6]; float maskOf(float a){ int i=int(a+.5); float m=1.; for(int k=0;k<6;k++){ if(k==i) m=uMask[k]; } return m; }`;
+
+function pointsMat({ vs, fs, blending = THREE.AdditiveBlending }) {
+  return new THREE.ShaderMaterial({ uniforms, vertexShader: vs, fragmentShader: fs, transparent: true, depthWrite: false, blending });
+}
+
+// background sky
+{
+  const g = new THREE.BufferGeometry(); const n = Q.bg;
+  const p = new Float32Array(n * 3), s = new Float32Array(n), c = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const u = rnd() * 2 - 1, t = rnd() * Math.PI * 2, r = 1800 + rnd() * 2000, q = Math.sqrt(1 - u * u);
+    p.set([q * Math.cos(t) * r, u * r, q * Math.sin(t) * r], i * 3);
+    s[i] = 0.6 + Math.pow(rnd(), 6) * 2.4;
+    const warm = rnd(); c.set([0.75 + warm * .25, 0.8 + rnd() * .1, 1 - warm * .2], i * 3);
+  }
+  g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('aSize', new THREE.BufferAttribute(s, 1)); g.setAttribute('aColor', new THREE.BufferAttribute(c, 3));
+  const m = pointsMat({
+    vs: `attribute float aSize; attribute vec3 aColor; varying vec3 vC; uniform float uPR;
+      void main(){ vC=aColor; vec4 mv=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*mv; gl_PointSize=aSize*uPR*1.4; }`,
+    fs: `varying vec3 vC; void main(){ float d=length(gl_PointCoord-.5); float a=smoothstep(.5,.0,d); gl_FragColor=vec4(vC*a*.55,1.); }`,
+  });
+  const pts = new THREE.Points(g, m); pts.renderOrder = 0; scene.add(pts);
+}
+
+// gas: the milky body of the arms + bulge
+function sampleDiskR(h) { const u = rnd(); return -h * Math.log(1 - u * (1 - Math.exp(-R_MAX * 1.05 / h))); }
+{
+  const n = Q.gas; const g = new THREE.BufferGeometry();
+  const p = new Float32Array(n * 3), c = new Float32Array(n * 3), s = new Float32Array(n), a = new Float32Array(n), al = new Float32Array(n);
+  const wArm = armCount.slice(0, 5).map(v => Math.sqrt(v)); const wSum = wArm.reduce((x, y) => x + y, 0);
+  const core = new THREE.Color('#ffe2b0'), tmp = new THREE.Color();
+  for (let i = 0; i < n; i++) {
+    const kind = rnd(); let x, y, z, arm = 5, col, size, alpha;
+    if (kind < 0.16) { // bulge
+      const r = Math.abs(gauss()) * 26 + rnd() * 6; const t = rnd() * Math.PI * 2, u = rnd() * 2 - 1, q = Math.sqrt(1 - u * u);
+      x = q * Math.cos(t) * r * 1.15; z = q * Math.sin(t) * r * 1.15; y = u * r * 0.55;
+      col = tmp.copy(core).lerp(new THREE.Color('#fff6e6'), rnd() * .6); size = 1.2 + rnd() * 2; alpha = 0.07 + rnd() * 0.11;
+    } else if (kind < 0.84) { // arms
+      let pick = rnd() * wSum; arm = 0; while (pick > wArm[arm]) { pick -= wArm[arm]; arm++; }
+      const r = 16 + sampleDiskR(95);
+      const th = armTheta(arm, r) + gauss() * (0.12 + r / 1400);
+      const rr = r + gauss() * 4;
+      x = Math.cos(th) * rr; z = Math.sin(th) * rr; y = gauss() * (1.5 + 6 * Math.exp(-rr / 50));
+      col = tmp.copy(armColors[arm]).lerp(core, Math.exp(-rr / 55) * .9).lerp(new THREE.Color('#ffffff'), rnd() * .25);
+      size = 1 + rnd() * 2.4; alpha = 0.07 + rnd() * 0.14;
+    } else { // inter-arm disk haze
+      const r = 18 + sampleDiskR(120); const th = rnd() * Math.PI * 2;
+      x = Math.cos(th) * r; z = Math.sin(th) * r; y = gauss() * (2 + 6 * Math.exp(-r / 60));
+      col = tmp.copy(new THREE.Color('#bdb3c9')).lerp(core, Math.exp(-r / 60)); size = 1 + rnd() * 1.6; alpha = 0.05 + rnd() * 0.08;
+    }
+    p.set([x, y, z], i * 3); c.set([col.r, col.g, col.b], i * 3); s[i] = size; a[i] = arm; al[i] = alpha;
+  }
+  g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('aColor', new THREE.BufferAttribute(c, 3));
+  g.setAttribute('aSize', new THREE.BufferAttribute(s, 1)); g.setAttribute('aArm', new THREE.BufferAttribute(a, 1)); g.setAttribute('aAlpha', new THREE.BufferAttribute(al, 1));
+  const m = pointsMat({
+    vs: `${maskGLSL} attribute vec3 aColor; attribute float aSize; attribute float aArm; attribute float aAlpha; uniform float uPR; uniform float uScale;
+      varying vec3 vC; varying float vA;
+      void main(){ vec4 mv=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*mv;
+        float ps=aSize*uScale/-mv.z; float fade=smoothstep(0.,6.,-mv.z);
+        vA=aAlpha*mix(.12,1.,maskOf(aArm))*fade*clamp(ps/1.2,.35,1.)*clamp(9./ps,0.,1.);
+        gl_PointSize=clamp(ps,1.,40.)*uPR; vC=aColor; }`,
+    fs: `varying vec3 vC; varying float vA; void main(){ vec2 q=gl_PointCoord-.5; float d=dot(q,q)*4.; float a=exp(-d*3.5)*vA; gl_FragColor=vec4(vC*a,1.); }`,
+  });
+  const pts = new THREE.Points(g, m); pts.renderOrder = 1; galaxy.add(pts);
+}
+
+// nebula glow blobs + core glow
+{
+  const blobs = [];
+  for (let ai = 0; ai < 5; ai++) {
+    const nb = 14 + Math.round(Math.sqrt(armCount[ai]) * 1.2);
+    for (let k = 0; k < nb; k++) {
+      const r = 30 + Math.pow(rnd(), 0.8) * (R_MAX - 40); const th = armTheta(ai, r) + gauss() * 0.08;
+      blobs.push({ x: Math.cos(th) * r, y: gauss() * 2, z: Math.sin(th) * r, c: armColors[ai].clone().lerp(new THREE.Color('#ffffff'), .1), s: 34 + rnd() * 50, a: 0.05 + rnd() * 0.05, arm: ai });
+    }
+  }
+  const coreC = new THREE.Color('#ffd9a0');
+  blobs.push({ x: 0, y: 0, z: 0, c: coreC, s: 210, a: 0.13, arm: 5 });
+  blobs.push({ x: 0, y: 0, z: 0, c: new THREE.Color('#fff3df'), s: 70, a: 0.26, arm: 5 });
+  blobs.push({ x: 0, y: 0, z: 0, c: new THREE.Color('#ffffff'), s: 22, a: 0.5, arm: 5 });
+  blobs.push({ x: 0, y: 0, z: 0, c: new THREE.Color('#ffb36b'), s: 420, a: 0.07, arm: 5 });
+  const n = blobs.length, g = new THREE.BufferGeometry();
+  const p = new Float32Array(n * 3), c = new Float32Array(n * 3), s = new Float32Array(n), a = new Float32Array(n), ar = new Float32Array(n);
+  blobs.forEach((b, i) => { p.set([b.x, b.y, b.z], i * 3); c.set([b.c.r, b.c.g, b.c.b], i * 3); s[i] = b.s; a[i] = b.a; ar[i] = b.arm; });
+  g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('aColor', new THREE.BufferAttribute(c, 3));
+  g.setAttribute('aSize', new THREE.BufferAttribute(s, 1)); g.setAttribute('aAlpha', new THREE.BufferAttribute(a, 1)); g.setAttribute('aArm', new THREE.BufferAttribute(ar, 1));
+  const m = pointsMat({
+    vs: `${maskGLSL} attribute vec3 aColor; attribute float aSize; attribute float aAlpha; attribute float aArm; uniform float uPR; uniform float uScale; varying vec3 vC; varying float vA;
+      void main(){ vec4 mv=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*mv; float ps=aSize*uScale/-mv.z;
+        vA=aAlpha*mix(.15,1.,maskOf(aArm))*smoothstep(aSize*.25,aSize*1.2,-mv.z); gl_PointSize=min(ps,2048.)*uPR; vC=aColor; }`,
+    fs: `varying vec3 vC; varying float vA; void main(){ vec2 q=gl_PointCoord-.5; float d=dot(q,q)*4.; float a=(exp(-d*4.)-.018)*vA; if(a<=0.) discard; gl_FragColor=vec4(vC*a,1.); }`,
+  });
+  const pts = new THREE.Points(g, m); pts.renderOrder = 2; galaxy.add(pts);
+}
+
+// dust lanes on the inner edge of each arm
+{
+  const n = Q.dust, g = new THREE.BufferGeometry();
+  const p = new Float32Array(n * 3), s = new Float32Array(n), al = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const arm = Math.floor(rnd() * 5); const r = 24 + sampleDiskR(110);
+    const th = armTheta(arm, r) - 0.16 - 3 / Math.max(r, 20) + gauss() * 0.045;
+    const rr = r + gauss() * 2.5;
+    p.set([Math.cos(th) * rr, gauss() * 0.9, Math.sin(th) * rr], i * 3);
+    s[i] = 4 + rnd() * 8; al[i] = (0.10 + rnd() * 0.16) * Math.min(1, r / 60);
+  }
+  g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('aSize', new THREE.BufferAttribute(s, 1)); g.setAttribute('aAlpha', new THREE.BufferAttribute(al, 1));
+  const m = pointsMat({
+    blending: THREE.NormalBlending,
+    vs: `attribute float aSize; attribute float aAlpha; uniform float uPR; uniform float uScale; varying float vA;
+      void main(){ vec4 mv=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*mv; float ps=aSize*uScale/-mv.z;
+        vA=aAlpha*smoothstep(2.,14.,-mv.z); gl_PointSize=clamp(ps,1.,90.)*uPR; }`,
+    fs: `varying float vA; void main(){ vec2 q=gl_PointCoord-.5; float d=dot(q,q)*4.; float a=exp(-d*2.6)*vA; gl_FragColor=vec4(.05,.03,.025,a); }`,
+  });
+  const pts = new THREE.Points(g, m); pts.renderOrder = 3; galaxy.add(pts);
+}
+
+// the works themselves
+const starGeo = new THREE.BufferGeometry();
+{
+  const c = new Float32Array(N * 3), s = new Float32Array(N), ar = new Float32Array(N), id = new Float32Array(N), ph = new Float32Array(N), lv = new Float32Array(N);
+  W.forEach(w => {
+    const col = armColors[w.arm].clone().lerp(new THREE.Color('#ffffff'), 0.18 + w.l * 0.25);
+    c.set([col.r, col.g, col.b], w.i * 3);
+    s[w.i] = 0.9 + 6.2 * Math.pow(w.l, 2.3) + (w.arm === 5 ? -0.15 : 0);
+    ar[w.i] = w.arm; id[w.i] = w.i; ph[w.i] = rnd() * 6.28; lv[w.i] = w.l;
+  });
+  starGeo.setAttribute('position', new THREE.BufferAttribute(local, 3));
+  starGeo.setAttribute('aColor', new THREE.BufferAttribute(c, 3)); starGeo.setAttribute('aSize', new THREE.BufferAttribute(s, 1));
+  starGeo.setAttribute('aArm', new THREE.BufferAttribute(ar, 1)); starGeo.setAttribute('aId', new THREE.BufferAttribute(id, 1));
+  starGeo.setAttribute('aPhase', new THREE.BufferAttribute(ph, 1)); starGeo.setAttribute('aL', new THREE.BufferAttribute(lv, 1));
+  const m = pointsMat({
+    vs: `${maskGLSL} attribute vec3 aColor; attribute float aSize; attribute float aArm; attribute float aId; attribute float aPhase; attribute float aL;
+      uniform float uPR; uniform float uScale; uniform float uTime; uniform float uSel; uniform float uHover; varying vec3 vC; varying float vA; varying float vS;
+      void main(){ vec4 mv=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*mv;
+        float m=maskOf(aArm); float sel=step(abs(aId-uSel),.5); float hov=step(abs(aId-uHover),.5);
+        float tw=.85+.15*sin(uTime*(1.2+aL)+aPhase);
+        float ps=aSize*uScale/-mv.z*(1.+sel*(.9+.25*sin(uTime*3.))+hov*.6);
+        gl_PointSize=clamp(ps,1.6,140.)*uPR;
+        vA=mix(.05,1.,m)*tw*(.55+.45*aL+sel*.6)*clamp(ps/2.,.45,1.); vC=mix(aColor,vec3(1.),sel*.35+hov*.2); vS=sel; }`,
+    fs: `varying vec3 vC; varying float vA; varying float vS; void main(){ vec2 q=gl_PointCoord-.5; float d=length(q)*2.;
+        float core=exp(-d*d*22.); float glow=exp(-d*d*4.5)*.45; float ring=vS*smoothstep(.08,.0,abs(d-.78))*.7;
+        float a=(core*1.25+glow+ring)*vA; if(a<.003) discard; gl_FragColor=vec4(mix(vC,vec3(1.),core*.6)*a,1.); }`,
+  });
+  const pts = new THREE.Points(starGeo, m); pts.renderOrder = 5; galaxy.add(pts);
+}
+
+// special halo for works over 2 billion plays
+const halos = W.filter(w => w.p >= HALO_PLAYS);
+{
+  const n = halos.length, g = new THREE.BufferGeometry();
+  const p = new Float32Array(n * 3), c = new Float32Array(n * 3), ar = new Float32Array(n), s = new Float32Array(n);
+  halos.forEach((w, k) => { p.set(local.subarray(w.i * 3, w.i * 3 + 3), k * 3); const col = armColors[w.arm].clone().lerp(new THREE.Color('#fff2d8'), .45); c.set([col.r, col.g, col.b], k * 3); ar[k] = w.arm; s[k] = 12 + 8 * w.l; });
+  g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('aColor', new THREE.BufferAttribute(c, 3)); g.setAttribute('aArm', new THREE.BufferAttribute(ar, 1)); g.setAttribute('aSize', new THREE.BufferAttribute(s, 1));
+  const m = pointsMat({
+    vs: `${maskGLSL} attribute vec3 aColor; attribute float aArm; attribute float aSize; uniform float uPR; uniform float uScale; uniform float uTime; varying vec3 vC; varying float vA; varying float vT;
+      void main(){ vec4 mv=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*mv; float ps=aSize*uScale/-mv.z;
+        gl_PointSize=clamp(ps,10.,110.)*uPR; vA=maskOf(aArm)*smoothstep(.0,1.,ps/14.); vC=aColor; vT=uTime; }`,
+    fs: `varying vec3 vC; varying float vA; varying float vT; void main(){ vec2 q=gl_PointCoord-.5; float d=length(q)*2.;
+        float ring=smoothstep(.035,.0,abs(d-.62-.025*sin(vT*1.6)))*.55;
+        float spikes=(exp(-abs(q.x)*90.)+exp(-abs(q.y)*90.))*exp(-d*3.2)*.8;
+        float soft=exp(-d*d*9.)*.35; float a=(ring+spikes+soft)*vA; if(a<.004) discard; gl_FragColor=vec4(vC*a,1.); }`,
+  });
+  const pts = new THREE.Points(g, m); pts.renderOrder = 6; galaxy.add(pts);
+}
+
+// ---------- arm labels ----------
+const labelLayer = document.createElement('div'); labelLayer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:3';
+document.body.appendChild(labelLayer);
+const armLabels = ARMS.slice(0, 5).map((a, i) => {
+  const el = document.createElement('div');
+  el.textContent = a.k;
+  el.style.cssText = `position:absolute;left:0;top:0;font-family:var(--kai);font-size:${isMobile ? 13 : 16}px;color:${a.c};letter-spacing:.2em;opacity:0;transition:opacity .4s;text-shadow:0 0 14px #000;white-space:nowrap`;
+  labelLayer.appendChild(el);
+  const r = R_MAX * (isMobile ? 0.7 : 0.86), th = armTheta(i, r);
+  return { el, pos: new THREE.Vector3(Math.cos(th) * r, 0, Math.sin(th) * r), i };
+});
+
+// ---------- camera framing ----------
+let W_, H_;
+const view = { offX: 0, offY: 0, tx: 0, ty: 0 };
+function homeDistance() {
+  const vf = THREE.MathUtils.degToRad(camera.fov) / 2; const hf = Math.atan(Math.tan(vf) * camera.aspect);
+  return (R_MAX * (isMobile ? 1.0 : 0.92)) / Math.tan(Math.min(vf, hf * 1.25));
+}
+function resize() {
+  W_ = innerWidth; H_ = innerHeight;
+  renderer.setSize(W_, H_, false); camera.aspect = W_ / H_;
+  applyViewOffset(); camera.updateProjectionMatrix();
+  uniforms.uScale.value = (H_ * 0.5) / Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+}
+function applyViewOffset() {
+  if (Math.abs(view.offX) < .5 && Math.abs(view.offY) < .5) camera.clearViewOffset();
+  else camera.setViewOffset(W_, H_, view.offX, view.offY, W_, H_);
+}
+addEventListener('resize', resize); resize();
+
+const HOME_DIR = (isMobile ? new THREE.Vector3(0, 0.9, 0.5) : new THREE.Vector3(0, 0.62, 0.78)).normalize();
+const home = () => HOME_DIR.clone().multiplyScalar(homeDistance());
+camera.position.copy(reduceMotion ? home() : new THREE.Vector3(0, 1700, 2600)); controls.target.set(0, 0, 0); camera.lookAt(0, 0, 0);
+
+// ---------- fly animation ----------
+let fly = null; let lock = null; // lock = work index whose star the camera follows
+const ease = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+function worldOf(i, out = new THREE.Vector3()) { return out.fromArray(local, i * 3).applyMatrix4(galaxy.matrixWorld); }
+function flyTo(toPos, toTarget, dur = 1.6, onDone) {
+  fly = { t0: performance.now(), dur: reduceMotion ? 0.01 : dur * 1000, p0: camera.position.clone(), q0: controls.target.clone(), p1: toPos, q1: toTarget, onDone,
+    arc: Math.min(120, camera.position.distanceTo(toPos) * 0.18) };
+}
+function flyToWork(w) {
+  lock = null;
+  const P = worldOf(w.i);
+  const dir = camera.position.clone().sub(P).normalize();
+  dir.y = Math.max(dir.y, 0.32); dir.normalize();
+  const dist = 30 + 18 * w.l;
+  const end = P.clone().add(dir.multiplyScalar(dist));
+  // destination is where the star will be when we arrive (galaxy rotates)
+  flyTo(end, P, 1.8, () => { lock = { i: w.i, last: worldOf(w.i) }; });
+  fly.track = w.i;
+}
+
+// ---------- interaction ----------
+const panel = document.getElementById('panel');
+const tip = document.getElementById('tip');
+let selected = null, hoverI = -1;
+const tmpV = new THREE.Vector3();
+
+function pick(cx, cy, radius) {
+  const rect = canvas.getBoundingClientRect(); const px = cx - rect.left, py = cy - rect.top;
+  let best = -1, bestScore = 1e9;
+  const mvz = new THREE.Vector3();
+  for (let i = 0; i < N; i++) {
+    const w = W[i]; if (uniforms.uMask.value[w.arm] < .5) continue;
+    worldOf(i, tmpV); mvz.copy(tmpV).applyMatrix4(camera.matrixWorldInverse); if (mvz.z > -0.5) continue;
+    tmpV.project(camera);
+    const sx = (tmpV.x * .5 + .5) * rect.width, sy = (-tmpV.y * .5 + .5) * rect.height;
+    const sizePx = starGeo.attributes.aSize.array[i] * uniforms.uScale.value / -mvz.z;
+    const d = Math.hypot(sx - px, sy - py); const r = Math.max(radius, sizePx * .5);
+    if (d > r) continue;
+    const score = d - Math.min(sizePx, 30) * .4 + (-mvz.z) * .002;
+    if (score < bestScore) { bestScore = score; best = i; }
+  }
+  return best;
+}
+
+let down = null;
+canvas.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, t: performance.now() }; canvas.classList.add('dragging'); explore(); fly = null; lock = selected ? lock : null; });
+addEventListener('pointerup', e => {
+  canvas.classList.remove('dragging');
+  if (!down) return; const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y); const dt = performance.now() - down.t; down = null;
+  if (e.target !== canvas || moved > 7 || dt > 600) return;
+  const i = pick(e.clientX, e.clientY, e.pointerType === 'touch' ? 24 : 14);
+  if (i >= 0) select(W[i]); else if (selected) closePanel();
+});
+let hoverReq = null;
+canvas.addEventListener('pointermove', e => {
+  if (e.pointerType !== 'mouse' || down) return;
+  hoverReq = { x: e.clientX, y: e.clientY };
+});
+canvas.addEventListener('pointerleave', () => { hoverReq = null; setHover(-1); });
+controls.addEventListener('start', () => { fly = null; explore(); });
+function setHover(i, x, y) {
+  hoverI = i; uniforms.uHover.value = i;
+  canvas.classList.toggle('hovering', i >= 0);
   if (i < 0) { tip.classList.remove('on'); return; }
-  const w = works[i];
-  tip.querySelector('.t').textContent = w.t;
-  tip.querySelector('.m').textContent = `${w.pt || ''} · ${w.a || '未知账号'}${w.g ? ' · ' + w.g : ''}`;
-  tip.style.left = Math.min(Math.max(x, 120), width - 120) + 'px';
-  tip.style.top = y + 'px';
+  const w = W[i];
+  tip.style.setProperty('--c', ARMS[w.arm].c);
+  tip.innerHTML = `${esc(w.t)}<small>${esc(w.a)}　${w.pt}</small>`;
+  tip.style.left = Math.min(x + 16, innerWidth - 260) + 'px'; tip.style.top = (y - 14) + 'px';
   tip.classList.add('on');
 }
+function esc(s) { return String(s ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch])); }
+function explore() { document.body.classList.add('explored'); }
 
-function openPanel(i) {
-  selected = i;
-  if (points) points.material.uniforms.uSelected.value = i;
-  const w = works[i];
-  document.getElementById('pTitle').textContent = w.t;
-  const lines = [
-    w.pt ? `累计播放（榜单快照） ${w.pt}` : null,
-    w.a ? `账号 ${w.a}` : null,
-    w.d ? `上线 ${w.d}` : null,
-    w.y ? `类型 ${w.y}` : null,
-    w.g ? `题材 ${w.g}` : null,
-    w.e ? `集数 ${w.e}` : null,
-  ].filter(Boolean);
-  document.getElementById('pMeta').innerHTML = lines.join('<br>');
-  panel.classList.add('on');
-  document.getElementById('hero').classList.add('dim');
-}
-
-function closePanel() {
-  selected = -1;
-  if (points) points.material.uniforms.uSelected.value = -1;
-  panel.classList.remove('on');
-  if (!RECORD) document.getElementById('hero').classList.remove('dim');
-}
-
-document.getElementById('closePanel').onclick = closePanel;
-document.getElementById('btnReset').onclick = () => {
-  tour = false;
-  camera.position.set(0, 40, 280);
-  controls.target.set(0, 0, 0);
-  closePanel();
-};
-document.getElementById('btnTour').onclick = () => {
-  tour = !tour;
-  document.getElementById('btnTour').textContent = tour ? '停止巡游' : '自动巡游';
-  if (tour) { closePanel(); document.getElementById('hero').classList.add('dim'); }
-  else if (!RECORD) document.getElementById('hero').classList.remove('dim');
-};
-
-canvas.addEventListener('pointermove', (e) => {
-  if (RECORD) return;
-  mouse.x = (e.clientX / width) * 2 - 1;
-  mouse.y = -(e.clientY / height) * 2 + 1;
-  raycaster.setFromCamera(mouse, camera);
-  if (!points) return;
-  const hits = raycaster.intersectObject(points);
-  const i = hits.length ? hits[0].index : -1;
-  hovered = i;
-  points.material.uniforms.uHover.value = i;
-  showTip(i, e.clientX, e.clientY);
-  canvas.style.cursor = i >= 0 ? 'pointer' : 'grab';
-});
-canvas.addEventListener('pointerleave', () => {
-  hovered = -1;
-  if (points) points.material.uniforms.uHover.value = -1;
+function select(w) {
+  selected = w; uniforms.uSel.value = w.i; explore();
+  fillPanel(w); panel.classList.add('open'); panel.setAttribute('aria-hidden', 'false');
   tip.classList.remove('on');
-});
-canvas.addEventListener('click', (e) => {
-  if (RECORD) return;
-  if (hovered >= 0) openPanel(hovered);
-  else closePanel();
-});
-
-function setCaption(text, show) {
-  const el = document.getElementById('caption');
-  document.getElementById('captionText').textContent = text || '';
-  el.classList.toggle('show', !!show);
+  flyToWork(w);
+  history.replaceState(null, '', '#' + encodeURIComponent(w.t));
 }
+function closePanel() {
+  selected = null; lock = null; uniforms.uSel.value = -1;
+  panel.classList.remove('open'); panel.setAttribute('aria-hidden', 'true');
+  history.replaceState(null, '', location.pathname + location.search);
+}
+document.getElementById('close').addEventListener('click', closePanel);
+addEventListener('keydown', e => { if (e.key === 'Escape') { if (resultsEl.classList.contains('open')) closeResults(); else if (selected) closePanel(); } });
 
-function updateRecord(t) {
-  // 0-3s hero, 3-12 fly-in, 12-22 cruise + caption, 22-32 focus big stars, 32-42 pullback
-  const hero = document.getElementById('hero');
-  if (t < 3.2) {
-    hero.classList.remove('dim');
-    setCaption('', false);
-    camera.position.set(0, 30 + t * 2, 320 - t * 8);
-    controls.target.set(0, 0, 0);
-  } else if (t < 12) {
-    hero.classList.add('dim');
-    const k = (t - 3.2) / 8.8;
-    const ang = k * Math.PI * 1.2;
-    const r = 260 - k * 90;
-    camera.position.set(Math.sin(ang) * r, 25 + Math.sin(k*3)*12, Math.cos(ang) * r);
-    controls.target.set(0, 0, 0);
-    setCaption('', false);
-  } else if (t < 22) {
-    hero.classList.add('dim');
-    const k = (t - 12) / 10;
-    const ang = Math.PI * 1.2 + k * Math.PI * 0.9;
-    const r = 170 - k * 40;
-    camera.position.set(Math.sin(ang) * r, 18 + Math.cos(k*4)*10, Math.cos(ang) * r);
-    // focus near a bright region
-    controls.target.set(Math.sin(ang)*20, 0, Math.cos(ang)*20);
-    if (t < 14) setCaption('点开一颗星，就是一部漫剧', true);
-    else if (t < 18) setCaption('越大越亮，播放量越高', true);
-    else setCaption('颜色是题材：逆袭、甜宠、重生…', true);
-  } else if (t < 34) {
-    const k = (t - 22) / 12;
-    // dive toward top-play star approx position 0
-    const tx = positions[0], ty = positions[1], tz = positions[2];
-    camera.position.lerpVectors(
-      new THREE.Vector3(120, 40, 120),
-      new THREE.Vector3(tx + 18, ty + 10, tz + 28),
-      Math.min(1, k * 1.1)
-    );
-    controls.target.set(tx, ty, tz);
-    if (t < 26) {
-      openPanel(0);
-      setCaption(works[0].t, true);
-    } else if (t < 30) {
-      openPanel(1);
-      setCaption(works[1].t, true);
-    } else {
-      openPanel(2);
-      setCaption(works[2].t, true);
-    }
-  } else {
-    closePanel();
-    const k = Math.min(1, (t - 34) / 8);
-    camera.position.lerpVectors(
-      camera.position.clone(),
-      new THREE.Vector3(0, 50, 300),
-      0.04
-    );
-    controls.target.lerp(new THREE.Vector3(0,0,0), 0.05);
-    hero.classList.remove('dim');
-    setCaption(`一共 ${works.length} 部，全是真榜单`, true);
+function fillPanel(w) {
+  const arm = ARMS[w.arm];
+  panel.style.setProperty('--arm', arm.c);
+  document.getElementById('p-arm').textContent = w.arm < 5 ? `${arm.k}旋臂` : `${w.g}，散落在星系盘面`;
+  document.getElementById('p-title').textContent = w.t;
+  document.getElementById('p-author').innerHTML = `账号　<b>${esc(w.a)}</b>`;
+  document.getElementById('p-plays').textContent = w.pt || fmtPlays(w.p);
+  document.getElementById('p-rankline').textContent = `播放量在 ${N} 部里排第 ${w.rank} 名` + (w.br ? `，日榜最高第 ${w.br} 名` : '');
+  const facts = [['上线日期', esc(w.d || '未标注')], ['题材', esc(w.g)], ['类型', esc(w.y || '未标注')]];
+  if (w.e) facts.push(['集数', `${w.e} 集`]);
+  if (w.tr && w.tr.length) facts.push(['推断标签', `<span class="tags">${w.tr.map(t => `<span>${esc(t)}</span>`).join('')}</span>`]);
+  if (w.b) facts.push(['原著', `《${esc(w.b)}》`]);
+  document.getElementById('p-facts').innerHTML = facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+  const names = ['日榜', '周榜', '月榜'];
+  document.getElementById('p-boards').innerHTML = names.map((nm, k) => {
+    const v = (w.c && w.c[k]) || 0;
+    return `<div class="board"><span>${nm}</span><span class="bar"><i style="--v:${(v / PERIODS[k]).toFixed(3)}"></i></span><span class="v">${v} / ${PERIODS[k]} 期</span></div>`;
+  }).join('');
+  const link = document.getElementById('p-link');
+  link.href = 'https://www.douyin.com/search/' + encodeURIComponent(w.t);
+  link.innerHTML = `在抖音搜这部剧 <small>打开抖音搜索</small>`;
+  const others = (byAuthor.get(w.a) || []).filter(o => o !== w);
+  document.getElementById('p-same-h').textContent = others.length ? `${w.a} 的其他上榜作品（${others.length}）` : `${w.a} 只有这一部上榜`;
+  document.getElementById('p-same').innerHTML = others.slice(0, 30).map(o => `<li><button type="button" data-i="${o.i}"><span class="t">${esc(o.t)}</span><span class="n">${o.pt}</span></button></li>`).join('');
+  panel.querySelector('.scroll').scrollTop = 0;
+  // replay bar animation
+  panel.classList.remove('open'); void panel.offsetWidth;
+}
+document.getElementById('p-same').addEventListener('click', e => { const b = e.target.closest('button[data-i]'); if (b) select(W[+b.dataset.i]); });
+
+// legend
+const legend = document.getElementById('legend');
+ARMS.forEach((a, i) => {
+  const li = document.createElement('li');
+  li.innerHTML = `<button type="button" aria-pressed="true" style="--c:${a.c}"><span class="sw"></span>${a.k}<span class="cnt">${armCount[i]}</span></button>`;
+  li.firstChild.addEventListener('click', ev => {
+    const b = ev.currentTarget; const on = b.getAttribute('aria-pressed') !== 'true';
+    b.setAttribute('aria-pressed', String(on)); maskTarget[i] = on ? 1 : 0;
+    if (selected && !on && selected.arm === i) closePanel();
+  });
+  legend.appendChild(li);
+});
+const maskTarget = new Array(6).fill(1);
+
+// search
+const q = document.getElementById('q'), resultsEl = document.getElementById('results'), sw = document.getElementById('searchWrap');
+let hits = [], active = 0;
+const norm = s => String(s || '').toLowerCase().replace(/\s+/g, '');
+W.forEach(w => { w._t = norm(w.t); w._a = norm(w.a); });
+function runSearch() {
+  const s = norm(q.value); if (!s) { closeResults(); return; }
+  const t = [], a = [];
+  for (const w of byPlays) { if (w._t.includes(s)) t.push(w); else if (w._a.includes(s)) a.push(w); if (t.length > 12) break; }
+  hits = t.concat(a).slice(0, 10); active = 0; renderResults();
+}
+function renderResults() {
+  resultsEl.innerHTML = hits.length ? hits.map((w, k) => `<li role="option" data-k="${k}" aria-selected="${k === active}"><span class="dot" style="background:${ARMS[w.arm].c}"></span><span class="t">${esc(w.t)}<small>${esc(w.a)}</small></span><span class="n">${w.pt}</span></li>`).join('')
+    : `<li class="empty">没有找到，换个剧名或账号试试</li>`;
+  resultsEl.classList.add('open'); sw.setAttribute('aria-expanded', 'true');
+}
+function closeResults() { resultsEl.classList.remove('open'); sw.setAttribute('aria-expanded', 'false'); }
+function choose(w) { if (!w) return; if (uniforms.uMask.value[w.arm] < .5) { maskTarget[w.arm] = 1; legend.querySelectorAll('button')[w.arm].setAttribute('aria-pressed', 'true'); } closeResults(); q.blur(); select(w); }
+q.addEventListener('input', runSearch);
+q.addEventListener('focus', () => { if (q.value) runSearch(); });
+q.addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown') { active = Math.min(active + 1, hits.length - 1); renderResults(); e.preventDefault(); }
+  else if (e.key === 'ArrowUp') { active = Math.max(active - 1, 0); renderResults(); e.preventDefault(); }
+  else if (e.key === 'Enter') { choose(hits[active]); }
+});
+resultsEl.addEventListener('pointerdown', e => { const li = e.target.closest('li[data-k]'); if (li) { e.preventDefault(); choose(hits[+li.dataset.k]); } });
+q.addEventListener('blur', () => setTimeout(closeResults, 120));
+
+document.getElementById('rand').addEventListener('click', () => {
+  const pool = W.filter(w => maskTarget[w.arm] > .5 && w !== selected); if (pool.length) select(pool[Math.floor(Math.random() * pool.length)]);
+});
+const note = document.getElementById('note');
+document.getElementById('noteBtn').addEventListener('click', () => note.classList.toggle('open'));
+
+// ---------- loop ----------
+const clock = new THREE.Clock(); let t = 0;
+let fpsAcc = 0, fpsN = 0, lastAdapt = 0;
+const intro = { t0: performance.now(), dur: reduceMotion ? 0 : 3400, from: camera.position.clone(), active: !reduceMotion };
+controls.enabled = !intro.active;
+
+function frame() {
+  const dt = Math.min(clock.getDelta(), 0.05); t += dt; uniforms.uTime.value = t;
+  // slow rotation of the whole galaxy
+  galaxy.rotation.y += dt * (reduceMotion ? 0.002 : 0.012);
+  galaxy.updateMatrixWorld();
+  // mask easing
+  for (let i = 0; i < 6; i++) uniforms.uMask.value[i] += (maskTarget[i] - uniforms.uMask.value[i]) * Math.min(1, dt * 6);
+
+  if (intro.active) {
+    const k = Math.min(1, (performance.now() - intro.t0) / intro.dur); const e = 1 - Math.pow(1 - k, 3);
+    camera.position.lerpVectors(intro.from, home(), e); controls.target.set(0, 0, 0);
+    if (k >= 1) { intro.active = false; controls.enabled = true; }
+  } else if (fly) {
+    const k = Math.min(1, (performance.now() - fly.t0) / fly.dur); const e = ease(k);
+    if (fly.track != null) { const P = worldOf(fly.track); const off = fly.p1.clone().sub(fly.q1); fly.q1 = P; fly.p1 = P.clone().add(off); }
+    camera.position.lerpVectors(fly.p0, fly.p1, e); camera.position.y += Math.sin(Math.PI * e) * fly.arc;
+    controls.target.lerpVectors(fly.q0, fly.q1, e);
+    if (k >= 1) { const cb = fly.onDone; fly = null; cb && cb(); }
+  } else if (lock) {
+    const P = worldOf(lock.i); const d = P.clone().sub(lock.last); camera.position.add(d); controls.target.add(d); lock.last = P;
   }
+
+  // panel view offset (keep the selected star clear of the panel)
+  view.tx = selected && !isMobile && W_ > 760 ? 208 : 0; view.ty = selected && W_ <= 760 ? H_ * 0.22 : 0;
+  const ox = view.offX, oy = view.offY;
+  view.offX += (view.tx - view.offX) * Math.min(1, dt * 4); view.offY += (view.ty - view.offY) * Math.min(1, dt * 4);
+  if (Math.abs(ox - view.offX) > .05 || Math.abs(oy - view.offY) > .05) { applyViewOffset(); camera.updateProjectionMatrix(); }
+
   controls.update();
-}
+  if (hoverReq && !fly) { const i = pick(hoverReq.x, hoverReq.y, 12); if (i !== hoverI || i >= 0) setHover(i, hoverReq.x, hoverReq.y); hoverReq = null; }
 
-function animate() {
-  requestAnimationFrame(animate);
-  const t = clock.getElapsedTime();
-  if (points) {
-    points.material.uniforms.uTime.value = t;
-    points.material.uniforms.uScale.value = height;
-    points.rotation.y = t * 0.012;
-  }
-  nebulaMat.uniforms.uTime.value = t;
+  // arm labels
+  const camDist = camera.position.distanceTo(controls.target);
+  armLabels.forEach(L => {
+    tmpV.copy(L.pos).applyMatrix4(galaxy.matrixWorld); const mv = tmpV.clone().applyMatrix4(camera.matrixWorldInverse); tmpV.project(camera);
+    const vis = mv.z < 0 && camDist > 160 && !selected && uniforms.uMask.value[L.i] > .5 && !intro.active;
+    L.el.style.opacity = vis ? .85 : 0;
+    if (vis) L.el.style.transform = `translate(${(tmpV.x * .5 + .5) * W_}px,${(-tmpV.y * .5 + .5) * H_}px) translate(-50%,-50%)`;
+  });
 
-  if (RECORD) {
-    let rt;
-    if (typeof window.__RECORD_TIME__ === 'number') {
-      rt = window.__RECORD_TIME__;
-    } else {
-      if (!recordStart) recordStart = performance.now();
-      rt = (performance.now() - recordStart) / 1000;
-    }
-    updateRecord(rt);
-    document.body.dataset.recordTime = rt.toFixed(2);
-    if (rt >= 42) document.body.dataset.recordDone = '1';
-  } else if (tour) {
-    tourT += 0.0045;
-    const r = 180 + Math.sin(tourT * 0.7) * 40;
-    camera.position.x = Math.sin(tourT) * r;
-    camera.position.z = Math.cos(tourT) * r;
-    camera.position.y = 25 + Math.sin(tourT * 1.3) * 18;
-    controls.target.set(0, 0, 0);
-    controls.update();
-  } else {
-    controls.update();
-  }
   renderer.render(scene, camera);
-}
 
-async function main() {
-  const res = await fetch('./works.json');
-  const data = await res.json();
-  buildPoints(data);
-  if (RECORD) {
-    document.getElementById('hero').classList.remove('dim');
-    controls.enabled = false;
+  // adaptive quality
+  fpsAcc += dt; fpsN++;
+  if (fpsAcc > 2) { const fps = fpsN / fpsAcc; fpsAcc = 0; fpsN = 0;
+    if (fps < 42 && pixelRatio > 0.8 && t - lastAdapt > 3) { pixelRatio = Math.max(0.75, pixelRatio - 0.25); renderer.setPixelRatio(pixelRatio); uniforms.uPR.value = pixelRatio; resize(); lastAdapt = t; }
   }
-  animate();
-  // expose for recorder
-  window.__STARFIELD__ = { works, getTime: () => (performance.now() - recordStart) / 1000 };
+  requestAnimationFrame(frame);
 }
-main().catch(err => {
-  console.error(err);
-  document.getElementById('loader').innerHTML = '<div style="color:#f8b">加载失败，请用本地服务器打开</div>';
-});
+requestAnimationFrame(frame);
+document.getElementById('loading').classList.add('gone');
+window.__galaxy = { select: i => select(W[i]), search: s => { q.value = s; runSearch(); return hits.map(h => h.t); }, choose: k => choose(hits[k]), top: () => byPlays[0].i, ready: true,
+  screenOf: i => { worldOf(i, tmpV).project(camera); return [(tmpV.x * .5 + .5) * W_, (-tmpV.y * .5 + .5) * H_]; }, rank: r => byPlays[r].i, sel: () => selected && selected.t };
+
+// deep link: #剧名
+if (location.hash) { const name = decodeURIComponent(location.hash.slice(1)); const w = W.find(x => x.t === name); if (w) setTimeout(() => select(w), reduceMotion ? 0 : 3500); }
