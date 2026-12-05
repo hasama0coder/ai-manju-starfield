@@ -358,11 +358,18 @@ function setHover(i, x, y) {
   tip.classList.add('on');
 }
 function esc(s) { return String(s ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch])); }
-function explore() { document.body.classList.add('explored'); }
+function explore() {
+  if (!document.body.classList.contains('explored')) {
+    document.body.classList.add('explored');
+    scheduleHelpFade();
+  }
+}
 
 function select(w) {
   selected = w; uniforms.uSel.value = w.i; explore();
+  vel.set(0, 0, 0);
   fillPanel(w); panel.classList.add('open'); panel.setAttribute('aria-hidden', 'false');
+  document.body.classList.add('looking');
   tip.classList.remove('on');
   flyToWork(w);
   history.replaceState(null, '', '#' + encodeURIComponent(w.t));
@@ -370,10 +377,10 @@ function select(w) {
 function closePanel() {
   selected = null; lock = null; uniforms.uSel.value = -1;
   panel.classList.remove('open'); panel.setAttribute('aria-hidden', 'true');
+  document.body.classList.remove('looking');
   history.replaceState(null, '', location.pathname + location.search);
 }
 document.getElementById('close').addEventListener('click', closePanel);
-addEventListener('keydown', e => { if (e.key === 'Escape') { if (resultsEl.classList.contains('open')) closeResults(); else if (selected) closePanel(); } });
 
 function fillPanel(w) {
   const arm = ARMS[w.arm];
@@ -453,6 +460,96 @@ document.getElementById('rand').addEventListener('click', () => {
 const note = document.getElementById('note');
 document.getElementById('noteBtn').addEventListener('click', () => note.classList.toggle('open'));
 
+// ---------- keyboard fly (WASD / arrows, QE, Shift) ----------
+const MOVE_CODES = new Set(['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE','ShiftLeft','ShiftRight','ArrowUp','ArrowDown','ArrowLeft','ArrowRight']);
+const held = new Set();
+const vel = new THREE.Vector3();
+const wish = new THREE.Vector3();
+const fwd = new THREE.Vector3();
+const right = new THREE.Vector3();
+const worldUp = new THREE.Vector3(0, 1, 0);
+const LIM = 2400;
+
+function typingInField() {
+  const el = document.activeElement;
+  if (!el) return false;
+  const tag = el.tagName;
+  return el.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+function takeManualControl() {
+  if (intro.active) { intro.active = false; controls.enabled = true; }
+  fly = null; lock = null; explore();
+}
+addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !typingInField()) {
+    if (resultsEl.classList.contains('open')) closeResults();
+    else if (selected) closePanel();
+    return;
+  }
+  if (typingInField() || !MOVE_CODES.has(e.code)) return;
+  e.preventDefault();
+  const fresh = !held.has(e.code);
+  held.add(e.code);
+  if (fresh) takeManualControl();
+});
+addEventListener('keyup', e => { held.delete(e.code); });
+addEventListener('blur', () => held.clear());
+document.addEventListener('visibilitychange', () => { if (document.hidden) held.clear(); });
+
+function applyMove(dt) {
+  if (typingInField()) { held.clear(); vel.set(0, 0, 0); return; }
+  let x = 0, y = 0, z = 0;
+  if (held.has('KeyW') || held.has('ArrowUp')) z += 1;
+  if (held.has('KeyS') || held.has('ArrowDown')) z -= 1;
+  if (held.has('KeyD') || held.has('ArrowRight')) x += 1;
+  if (held.has('KeyA') || held.has('ArrowLeft')) x -= 1;
+  if (held.has('KeyE')) y += 1;
+  if (held.has('KeyQ')) y -= 1;
+  const boosting = held.has('ShiftLeft') || held.has('ShiftRight');
+  camera.getWorldDirection(fwd);
+  right.crossVectors(fwd, worldUp);
+  if (right.lengthSq() < 1e-8) right.set(1, 0, 0); else right.normalize();
+  wish.set(0, 0, 0);
+  if (z) wish.addScaledVector(fwd, z);
+  if (x) wish.addScaledVector(right, x);
+  if (y) wish.addScaledVector(worldUp, y);
+  if (wish.lengthSq() > 1e-8) wish.normalize();
+  const range = camera.position.length();
+  const speed = Math.max(14, Math.min(320, range * 0.48)) * (boosting ? 2.6 : 1);
+  wish.multiplyScalar(speed);
+  const busy = wish.lengthSq() > 0;
+  const k = 1 - Math.exp(-(busy ? 7 : 3.2) * dt);
+  vel.lerp(wish, k);
+  if (!busy && vel.lengthSq() < 0.04) vel.set(0, 0, 0);
+  if (vel.lengthSq() === 0) return;
+  const dx = vel.x * dt, dy = vel.y * dt, dz = vel.z * dt;
+  const nx = camera.position.x + dx, ny = camera.position.y + dy, nz = camera.position.z + dz;
+  const nlen = Math.hypot(nx, ny, nz);
+  if (nlen > LIM) { vel.multiplyScalar(0.3); return; }
+  camera.position.set(nx, ny, nz);
+  controls.target.x += dx; controls.target.y += dy; controls.target.z += dz;
+}
+
+// help panel fold / fade
+const help = document.getElementById('help');
+const helpToggle = document.getElementById('helpToggle');
+let helpPinned = false;
+function setHelpCollapsed(on) {
+  help.classList.toggle('collapsed', on);
+  helpToggle.setAttribute('aria-expanded', String(!on));
+  helpToggle.textContent = on ? '展开' : '收起';
+}
+helpToggle.addEventListener('click', () => {
+  helpPinned = true; help.classList.remove('dim'); setHelpCollapsed(!help.classList.contains('collapsed'));
+});
+help.addEventListener('mouseenter', () => help.classList.remove('dim'));
+function scheduleHelpFade() {
+  setTimeout(() => {
+    if (helpPinned) return;
+    help.classList.add('dim'); setHelpCollapsed(true);
+  }, 8000);
+}
+
 // ---------- loop ----------
 const clock = new THREE.Clock(); let t = 0;
 let fpsAcc = 0, fpsN = 0, lastAdapt = 0;
@@ -480,6 +577,7 @@ function frame() {
   } else if (lock) {
     const P = worldOf(lock.i); const d = P.clone().sub(lock.last); camera.position.add(d); controls.target.add(d); lock.last = P;
   }
+  if (!intro.active && !fly) applyMove(dt);
 
   // panel view offset (keep the selected star clear of the panel)
   view.tx = selected && !isMobile && W_ > 760 ? 208 : 0; view.ty = selected && W_ <= 760 ? H_ * 0.22 : 0;
@@ -511,7 +609,8 @@ function frame() {
 requestAnimationFrame(frame);
 document.getElementById('loading').classList.add('gone');
 window.__galaxy = { select: i => select(W[i]), search: s => { q.value = s; runSearch(); return hits.map(h => h.t); }, choose: k => choose(hits[k]), top: () => byPlays[0].i, ready: true,
-  screenOf: i => { worldOf(i, tmpV).project(camera); return [(tmpV.x * .5 + .5) * W_, (-tmpV.y * .5 + .5) * H_]; }, rank: r => byPlays[r].i, sel: () => selected && selected.t };
+  screenOf: i => { worldOf(i, tmpV).project(camera); return [(tmpV.x * .5 + .5) * W_, (-tmpV.y * .5 + .5) * H_]; }, rank: r => byPlays[r].i, sel: () => selected && selected.t,
+  cam: () => camera.position.toArray(), introDone: () => !intro.active, vel: () => vel.length(), helpText: () => help.innerText };
 
 // deep link: #剧名
 if (location.hash) { const name = decodeURIComponent(location.hash.slice(1)); const w = W.find(x => x.t === name); if (w) setTimeout(() => select(w), reduceMotion ? 0 : 3500); }
