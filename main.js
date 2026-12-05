@@ -416,8 +416,10 @@ function fillPanel(w) {
     return `<div class="board"><span>${nm}</span><span class="bar"><i style="--v:${(v / PERIODS[k]).toFixed(3)}"></i></span><span class="v">${v} / ${PERIODS[k]} 期</span></div>`;
   }).join('');
   const link = document.getElementById('p-link');
-  link.href = 'https://www.douyin.com/search/' + encodeURIComponent(w.t);
-  link.innerHTML = `在抖音搜这部剧 <small>打开抖音搜索</small>`;
+  const kind = /漫剧/.test(w.y || '') ? '漫剧' : '短剧';
+  const q = [w.t, w.a, kind].filter(Boolean).join(' ');
+  link.href = 'https://www.douyin.com/search/' + encodeURIComponent(q) + '?type=video';
+  link.innerHTML = `在抖音搜这部剧 <small>按「${esc(w.t)}${w.a ? ' ' + esc(w.a) : ''} ${kind}」搜视频</small>`;
   const others = (byAuthor.get(w.a) || []).filter(o => o !== w);
   document.getElementById('p-same-h').textContent = others.length ? `${w.a} 的其他上榜作品（${others.length}）` : `${w.a} 只有这一部上榜`;
   document.getElementById('p-same').innerHTML = others.slice(0, 30).map(o => `<li><button type="button" data-i="${o.i}"><span class="t">${esc(o.t)}</span><span class="n">${o.pt}</span></button></li>`).join('');
