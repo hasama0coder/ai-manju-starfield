@@ -614,3 +614,6 @@ window.__galaxy = { select: i => select(W[i]), search: s => { q.value = s; runSe
 
 // deep link: #剧名
 if (location.hash) { const name = decodeURIComponent(location.hash.slice(1)); const w = W.find(x => x.t === name); if (w) setTimeout(() => select(w), reduceMotion ? 0 : 3500); }
+
+// 点星空任意处时让搜索框失焦，避免键盘被输入框吃掉
+canvas.addEventListener('pointerdown', () => { if (typingInField()) document.activeElement.blur(); });
