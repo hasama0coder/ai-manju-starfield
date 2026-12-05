@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+<link rel="icon" href="data:," /><title>AI漫剧星空 · VibeCoding</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Ma+Shan+Zheng&family=Noto+Sans+SC:wght@300;400;500;700&display=swap');
+  :root {
+    --bg: #03040a;
+    --gold: #ffd28a;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: radial-gradient(ellipse at 50% 30%, #12152a 0%, #05060f 45%, #010104 100%);
+    color: #f6f0e6;
+    font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  #c { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #vignette {
+    pointer-events: none; position: fixed; inset: 0; z-index: 2;
+    background:
+      radial-gradient(ellipse at center, transparent 40%, rgba(0,0,0,.55) 100%),
+      linear-gradient(180deg, rgba(0,0,0,.35) 0%, transparent 18%, transparent 78%, rgba(0,0,0,.55) 100%);
+  }
+  #hero {
+    position: fixed; left: 0; right: 0; top: 7%; z-index: 5;
+    text-align: center; pointer-events: none;
+    transition: opacity .8s ease, transform .8s ease;
+  }
+  #hero h1 {
+    font-family: "Ma Shan Zheng", "KaiTi", serif;
+    font-weight: 400;
+    font-size: clamp(28px, 4.2vw, 54px);
+    letter-spacing: .06em;
+    line-height: 1.35;
+    text-shadow: 0 0 24px rgba(255, 196, 120, .45), 0 2px 18px rgba(0,0,0,.8);
+  }
+  #hero .sub {
+    margin-top: 14px;
+    font-size: clamp(12px, 1.4vw, 15px);
+    opacity: .72;
+    letter-spacing: .18em;
+    font-weight: 300;
+  }
+  #hero.dim { opacity: .22; transform: translateY(-8px) scale(.98); }
+  #caption {
+    position: fixed; left: 50%; bottom: 11%; transform: translateX(-50%);
+    z-index: 6; pointer-events: none; max-width: min(86vw, 720px);
+    opacity: 0; transition: opacity .5s ease, transform .5s ease;
+  }
+  #caption.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  #caption .paper {
+    background: linear-gradient(180deg, rgba(255,248,235,.92), rgba(245,230,205,.88));
+    color: #2a2118;
+    padding: 14px 22px;
+    border-radius: 3px 14px 4px 12px;
+    box-shadow: 0 10px 40px rgba(0,0,0,.45);
+    font-family: "Ma Shan Zheng", "KaiTi", serif;
+    font-size: clamp(18px, 2.4vw, 28px);
+    line-height: 1.4;
+    transform: rotate(-1.2deg);
+    border: 1px solid rgba(120,90,50,.25);
+  }
+  #hud {
+    position: fixed; left: 18px; bottom: 18px; z-index: 5;
+    font-size: 12px; opacity: .75; line-height: 1.7;
+    text-shadow: 0 1px 8px #000;
+  }
+  #legend {
+    position: fixed; right: 16px; top: 50%; transform: translateY(-50%);
+    z-index: 5; font-size: 12px; line-height: 1.9;
+    background: rgba(6,8,18,.42); backdrop-filter: blur(8px);
+    border: 1px solid rgba(255,255,255,.08);
+    border-radius: 12px; padding: 12px 14px;
+  }
+  #legend .row { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+  #legend i {
+    width: 8px; height: 8px; border-radius: 50%; display: inline-block;
+    box-shadow: 0 0 8px currentColor;
+  }
+  #tip {
+    position: fixed; z-index: 8; pointer-events: none;
+    background: rgba(10,12,24,.88); border: 1px solid rgba(255,210,150,.25);
+    padding: 10px 12px; border-radius: 10px; max-width: 280px;
+    opacity: 0; transform: translate(-50%, -120%);
+    transition: opacity .15s ease;
+    box-shadow: 0 8px 30px rgba(0,0,0,.45);
+  }
+  #tip.on { opacity: 1; }
+  #tip .t { font-weight: 500; font-size: 14px; margin-bottom: 4px; }
+  #tip .m { font-size: 12px; opacity: .78; }
+  #panel {
+    position: fixed; left: 50%; bottom: 8%; transform: translateX(-50%) translateY(20px);
+    z-index: 7; width: min(92vw, 420px);
+    background: linear-gradient(160deg, rgba(18,20,36,.92), rgba(8,10,20,.94));
+    border: 1px solid rgba(255,200,140,.22);
+    border-radius: 16px; padding: 16px 18px;
+    opacity: 0; pointer-events: none; transition: .25s ease;
+    box-shadow: 0 20px 60px rgba(0,0,0,.5);
+  }
+  #panel.on { opacity: 1; pointer-events: auto; transform: translateX(-50%) translateY(0); }
+  #panel .title { font-size: 18px; font-weight: 500; margin-bottom: 8px; }
+  #panel .meta { font-size: 13px; opacity: .8; line-height: 1.7; }
+  #panel .close {
+    position: absolute; right: 12px; top: 10px; cursor: pointer;
+    opacity: .6; font-size: 18px; border: none; background: none; color: inherit;
+  }
+  #loader {
+    position: fixed; inset: 0; z-index: 20; display: grid; place-items: center;
+    background: #03040a; transition: opacity .6s ease;
+  }
+  #loader.hide { opacity: 0; pointer-events: none; }
+  #loader .spin {
+    width: 42px; height: 42px; border-radius: 50%;
+    border: 2px solid rgba(255,210,140,.15);
+    border-top-color: #ffd28a;
+    animation: sp 0.9s linear infinite;
+  }
+  @keyframes sp { to { transform: rotate(360deg); } }
+  #controls {
+    position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
+    z-index: 5; display: flex; gap: 8px;
+  }
+  #controls button {
+    border: 1px solid rgba(255,255,255,.15);
+    background: rgba(10,12,22,.55);
+    color: #f6f0e6; border-radius: 999px;
+    padding: 8px 14px; font-size: 12px; cursor: pointer;
+    backdrop-filter: blur(8px);
+  }
+  #controls button:hover { border-color: rgba(255,210,140,.45); }
+  body.recording #controls, body.recording #legend, body.recording #hud, body.recording #panel .close {
+    display: none !important;
+  }
+  body.recording #hero { top: 8%; }
+  @media (max-width: 640px) {
+    #legend { top:auto; bottom:64px; left:10px; right:10px; transform:none; display:flex; flex-wrap:wrap; gap:2px 12px; padding:8px 10px; font-size:11px; line-height:1.6; }
+    #hud { display:none; }
+    #panel { bottom: 116px; }
+    #hero h1 { font-size: 26px; padding: 0 16px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="vignette"></div>
+<div id="loader"><div class="spin"></div></div>
+<div id="hero">
+  <h1 id="hook">我把抖音上AI漫剧做进了一个星空</h1>
+  <div class="sub">每一颗星，是一部真实上榜的 AI 漫剧</div>
+</div>
+<div id="caption"><div class="paper" id="captionText"></div></div>
+<div id="legend"></div>
+<div id="hud"></div>
+<div id="tip"><div class="t"></div><div class="m"></div></div>
+<div id="panel">
+  <button class="close" id="closePanel">×</button>
+  <div class="title" id="pTitle"></div>
+  <div class="meta" id="pMeta"></div>
+</div>
+<div id="controls">
+  <button id="btnTour">自动巡游</button>
+  <button id="btnReset">回到全景</button>
+</div>
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three/three.module.js",
+    "three/addons/": "./vendor/three/addons/"
+  }
+}
+</script>
+<script type="module" src="./main.js"></script>
+</body>
+</html>
