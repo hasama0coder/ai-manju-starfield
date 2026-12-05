@@ -309,6 +309,20 @@ function flyToWork(w) {
 
 // ---------- interaction ----------
 const panel = document.getElementById('panel');
+const scrollEl = panel.querySelector('.scroll');
+function syncPanelOverflow() {
+  const can = scrollEl.scrollHeight - scrollEl.clientHeight > 12;
+  const atBot = scrollEl.scrollTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 8;
+  panel.classList.toggle('can-scroll', can);
+  panel.classList.toggle('at-bottom', atBot);
+}
+function onPanelScroll() {
+  if (scrollEl.scrollTop > 6) panel.classList.add('scrolled');
+  syncPanelOverflow();
+}
+scrollEl.addEventListener('scroll', onPanelScroll, { passive: true });
+addEventListener('resize', () => { if (panel.classList.contains('open')) syncPanelOverflow(); });
+
 const tip = document.getElementById('tip');
 let selected = null, hoverI = -1;
 const tmpV = new THREE.Vector3();
@@ -369,6 +383,7 @@ function select(w) {
   selected = w; uniforms.uSel.value = w.i; explore();
   vel.set(0, 0, 0);
   fillPanel(w); panel.classList.add('open'); panel.setAttribute('aria-hidden', 'false');
+  requestAnimationFrame(() => requestAnimationFrame(syncPanelOverflow));
   document.body.classList.add('looking');
   tip.classList.remove('on');
   flyToWork(w);
@@ -376,7 +391,7 @@ function select(w) {
 }
 function closePanel() {
   selected = null; lock = null; uniforms.uSel.value = -1;
-  panel.classList.remove('open'); panel.setAttribute('aria-hidden', 'true');
+  panel.classList.remove('open', 'can-scroll', 'at-bottom', 'scrolled'); panel.setAttribute('aria-hidden', 'true');
   document.body.classList.remove('looking');
   history.replaceState(null, '', location.pathname + location.search);
 }
@@ -406,7 +421,8 @@ function fillPanel(w) {
   const others = (byAuthor.get(w.a) || []).filter(o => o !== w);
   document.getElementById('p-same-h').textContent = others.length ? `${w.a} 的其他上榜作品（${others.length}）` : `${w.a} 只有这一部上榜`;
   document.getElementById('p-same').innerHTML = others.slice(0, 30).map(o => `<li><button type="button" data-i="${o.i}"><span class="t">${esc(o.t)}</span><span class="n">${o.pt}</span></button></li>`).join('');
-  panel.querySelector('.scroll').scrollTop = 0;
+  scrollEl.scrollTop = 0;
+  panel.classList.remove('scrolled');
   // replay bar animation
   panel.classList.remove('open'); void panel.offsetWidth;
 }
